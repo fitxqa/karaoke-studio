@@ -22,10 +22,10 @@ jobs:
       - name: Attach to the GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: windows-v2.1.0
+          tag_name: windows-v2.1.1
           target_commitish: ${{ github.sha }}
           files: dist/KaraokeStudio-Setup.exe
-          name: Karaoke Studio 2.1 (Windows installer)
+          name: Karaoke Studio 2.1 (Windows installer, compressed)
           body: One-file Windows installer — includes Python and everything needed. Download KaraokeStudio-Setup.exe and double-click.
     permissions:
       contents: write
