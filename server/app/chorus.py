@@ -18,7 +18,10 @@ from . import config
 
 log = logging.getLogger("karaoke.chorus")
 
-MODEL = os.getenv("KARAOKE_CHORUS_MODEL", "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt")
+# fast: MDX-Net karaoke (ONNX, quick on a normal PC) · best: MelBand-Roformer karaoke (cleaner, much slower)
+MODELS = {"fast": "UVR_MDXNET_KARA_2.onnx", "best": "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"}
+MODEL = os.getenv("KARAOKE_CHORUS_MODEL", MODELS["fast"])
+OVERLAP = int(os.getenv("KARAOKE_CHORUS_OVERLAP", "2"))  # Roformer passes; the library default (8) is ~4x slower
 MODELS_DIR = config.DATA_DIR / "models"
 
 
@@ -38,7 +41,7 @@ def _pick(files: list[Path], *words: str) -> Path | None:
     return None
 
 
-def split(vocals: Path, out_dir: Path) -> tuple[Path, Path]:
+def split(vocals: Path, out_dir: Path, model: str | None = None) -> tuple[Path, Path]:
     """vocals.wav -> (lead.wav, backing.wav) in out_dir."""
     from audio_separator.separator import Separator  # heavy: import only when used
 
@@ -46,8 +49,10 @@ def split(vocals: Path, out_dir: Path) -> tuple[Path, Path]:
     work = Path(tempfile.mkdtemp(prefix="chorus-", dir=out_dir))
     try:
         sep = Separator(output_dir=str(work), model_file_dir=str(MODELS_DIR),
-                        output_format="WAV", sample_rate=44100)
-        sep.load_model(model_filename=MODEL)
+                        output_format="WAV", sample_rate=44100,
+                        mdxc_params={"segment_size": 256, "override_model_segment_size": False,
+                                     "batch_size": 1, "overlap": OVERLAP, "pitch_shift": 0})
+        sep.load_model(model_filename=model or MODEL)
         src = work / "input.wav"  # neutral name, so "vocals" in the file name can't confuse the stems
         shutil.copyfile(vocals, src)
         names = sep.separate(str(src))

@@ -16,7 +16,7 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
           pip install --quiet "torch<2.9" "torchaudio<2.9" --index-url https://download.pytorch.org/whl/cpu
           pip install --quiet -r server/requirements.txt
-      - name: Split a real song's vocals into main singer and chorus
+      - name: Time both chorus models on a 60 s clip
         working-directory: server
         run: |
           python - <<'PY'
@@ -25,13 +25,15 @@ jobs:
           os.environ["KARAOKE_DATA_DIR"] = tempfile.mkdtemp()
           from app import chorus
           assert chorus.available()
-          d = Path(tempfile.mkdtemp())
-          # a short test clip: two "singers" (different pitches and timbres)
-          subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=220:duration=20",
-                          "-f", "lavfi", "-i", "sine=frequency=660:duration=20", "-filter_complex",
-                          "[0][1]amix=inputs=2,aformat=channel_layouts=stereo", "-ar", "44100", str(d / "vocals.wav")], check=True)
-          t = time.time()
-          lead, back = chorus.split(d / "vocals.wav", d)
-          print("split in", round(time.time() - t, 1), "s ->", lead.stat().st_size, back.stat().st_size)
-          assert lead.exists() and back.exists() and lead.stat().st_size > 100000 and back.stat().st_size > 100000
+          src = Path(tempfile.mkdtemp()) / "vocals.wav"
+          subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=220:duration=60",
+                          "-f", "lavfi", "-i", "sine=frequency=660:duration=60", "-filter_complex",
+                          "[0][1]amix=inputs=2,aformat=channel_layouts=stereo", "-ar", "44100", str(src)], check=True)
+          print("CPU cores:", os.cpu_count())
+          for name, model in chorus.MODELS.items():
+              d = Path(tempfile.mkdtemp())
+              t = time.time()
+              lead, back = chorus.split(src, d, model)
+              print(f"RESULT {name}: {model} split 60 s in {time.time() - t:.1f} s ->", lead.stat().st_size, back.stat().st_size)
+              assert lead.stat().st_size > 1_000_000 and back.stat().st_size > 1_000_000
           PY
