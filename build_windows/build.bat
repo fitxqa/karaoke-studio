@@ -41,7 +41,7 @@ if not exist "%CACHE%\get-pip.py" curl.exe -L --fail -o "%CACHE%\get-pip.py" htt
 
 echo [3/7] AI tools - vocal remover, lyrics, YouTube downloader (big download) ...
 "%PY%" -m pip install --no-warn-script-location --retries 10 --timeout 60 -r "%ROOT%\server\requirements.txt" || goto :fail
-"%PY%" -c "import torch, demucs, faster_whisper, librosa, yt_dlp, fastapi, uvicorn; print('  AI tools OK, torch', torch.__version__)" || goto :fail
+"%PY%" -c "import torch, demucs, faster_whisper, librosa, yt_dlp, fastapi, uvicorn, audio_separator.separator; print('  AI tools OK, torch', torch.__version__)" || goto :fail
 if exist "%OUT%\python\Scripts" rmdir /s /q "%OUT%\python\Scripts"
 
 echo [4/7] ffmpeg ...

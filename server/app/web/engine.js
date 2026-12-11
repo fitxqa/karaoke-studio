@@ -2,7 +2,7 @@
 // Web Audio, at any key and practice speed, and keeps the muted <video> in sync.
 // Web Audio gives a precise clock for lyrics, scoring and recording alignment.
 
-const LABELS = { music: 'karaoke music', vocals: 'guide vocals', male: 'male singer', female: 'female singer' };
+const LABELS = { music: 'karaoke music', vocals: 'guide vocals', male: 'male singer', female: 'female singer', chorus: 'chorus' };
 
 export class Engine {
   constructor(video) {
@@ -15,9 +15,10 @@ export class Engine {
     this.startAt = 0;        // ctx time the current sources started
     this.playing = false;
     this.duration = 0;       // song length in song seconds
-    this.tracks = { music: null, guide: null, partner: null };
-    this.want = { guide: 0, partner: null, partnerVol: 0.9 };
+    this.tracks = { music: null, guide: null, partner: null, chorus: null };
+    this.want = { guide: 0, partner: null, partnerVol: 0.9, chorus: 0 };
     this.partnerVersion = 0; // bumped when duet parts are corrected
+    this.chorusVersion = 0; // bumped when the chorus gets split off (guide/partner become main singer only)
     this.sources = [];
     this.cache = new Map();
     this.onEnded = null;
@@ -31,12 +32,13 @@ export class Engine {
     const ctx = new AudioContext({ latencyHint: 'interactive' });
     this.master = ctx.createGain();
     this.gains = {};
-    for (const k of ['music', 'guide', 'partner']) {
+    for (const k of ['music', 'guide', 'partner', 'chorus']) {
       this.gains[k] = ctx.createGain();
       this.gains[k].connect(this.master);
     }
     this.gains.guide.gain.value = this.want.guide;
     this.gains.partner.gain.value = this.want.partnerVol;
+    this.gains.chorus.gain.value = this.want.chorus;
     this.master.connect(ctx.destination);
     this.ctx = ctx;
     return ctx;
@@ -59,7 +61,7 @@ export class Engine {
   }
 
   async _buffer(kind) {
-    const pv = kind === 'male' || kind === 'female' ? this.partnerVersion : 0;
+    const pv = (kind === 'male' || kind === 'female' ? this.partnerVersion : 0) * 100 + (kind === 'music' ? 0 : this.chorusVersion);
     const id = `${this.songId}:${kind}:${this.key}:${this.speed}:${pv}`;
     if (this.cache.has(id)) return this.cache.get(id);
     const label = LABELS[kind] || kind;
@@ -95,6 +97,7 @@ export class Engine {
       this.tracks.music = await this._buffer('music');
       this.tracks.guide = this.want.guide > 0 ? await this._buffer('vocals') : null;
       this.tracks.partner = this.want.partner ? await this._buffer(this.want.partner) : null;
+      this.tracks.chorus = this.want.chorus > 0 ? await this._buffer('chorus') : null;
       this.duration = this.tracks.music.duration * this.speed;
     } finally {
       this.onLoading?.(null);
@@ -119,7 +122,7 @@ export class Engine {
     this.startAt = ctx.currentTime + 0.05;
     const at = this.offset / this.speed; // position inside the (time-stretched) buffers
     let main = null;
-    for (const k of ['music', 'guide', 'partner']) {
+    for (const k of ['music', 'guide', 'partner', 'chorus']) {
       const buf = this.tracks[k];
       if (!buf) continue;
       const s = ctx.createBufferSource();
@@ -193,6 +196,19 @@ export class Engine {
     if (this.ctx) this.gains.partner.gain.setTargetAtTime(v, this.ctx.currentTime, 0.05);
   }
 
+  /** The chorus / backing singers (once separated), 0 = off. */
+  async setChorusVolume(v) {
+    this.want.chorus = v;
+    if (this.ctx) this.gains.chorus.gain.setTargetAtTime(v, this.ctx.currentTime, 0.05);
+    if (v > 0 && !this.tracks.chorus && this.songId) await this._change(() => {});
+  }
+
+  /** The chorus was just split off: guide and partner now hold the main singer only. */
+  async chorusSplit() {
+    this.chorusVersion++;
+    if (this.songId) await this._change(() => {});
+  }
+
   /** Duet parts were corrected: fetch the partner track again. */
   async refreshPartner() {
     this.partnerVersion++;
@@ -219,8 +235,9 @@ export class Engine {
 
   stop() {
     this.pause();
-    this.tracks = { music: null, guide: null, partner: null };
+    this.tracks = { music: null, guide: null, partner: null, chorus: null };
     this.want.partner = null;
+    this.want.chorus = 0;
     this.video.removeAttribute('src');
     this.video.load();
   }

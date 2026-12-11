@@ -356,3 +356,12 @@ html[data-theme="light"] .stage.fixing .lyrics { padding-right: calc(min(420px, 
   html[data-theme="light"] .stage { min-height: 260px; }
   .opts { grid-template-columns: 1fr 1fr; }
 }
+/* chorus + solo (2.1) */
+.add-chorus { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); white-space: nowrap; cursor: pointer; }
+.add-chorus input { accent-color: var(--accent); }
+button.small { padding: 6px 12px; font-size: 13px; }
+.spinner.sm { width: 14px; height: 14px; border-width: 2px; display: inline-block; vertical-align: -2px; }
+#optChorusBox { grid-column: span 2; }
+#optChorusBox small { display: block; margin-top: 4px; }
+#soloSeg button[data-solo="solo"].on { background: var(--accent); color: var(--on-accent); }
+@media (max-width: 760px) { #optChorusBox { grid-column: span 2; } .add-chorus { font-size: 12px; } }

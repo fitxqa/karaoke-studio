@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import threading
+import shutil
 import time
 import traceback
 import uuid
@@ -60,12 +61,13 @@ def all_jobs() -> list[dict]:
 
 def create(*, source_url: str | None = None, upload_name: str | None = None,
            language: str = "auto", title: str | None = None, artist: str | None = None,
-           quality: str = "fast") -> dict:
+           quality: str = "fast", chorus: bool = False) -> dict:
     job_id = uuid.uuid4().hex[:12]
     meta = {
         "id": job_id, "status": "queued", "progress": "Waiting in queue",
         "source_url": source_url, "upload_name": upload_name, "language": language,
         "quality": quality if quality in ("fast", "best") else "fast",
+        "want_chorus": bool(chorus),
         "title": title or upload_name or source_url, "artist": artist,
         "created": time.time(), "updated": time.time(), "error": None,
     }
@@ -83,6 +85,8 @@ def resume_unfinished() -> None:
         if m.get("status") not in ("done", "error"):
             update(m["id"], status="queued", progress="Waiting in queue (resumed)")
             submit(m["id"])
+        elif m.get("chorus") == "running":
+            start_chorus(m["id"])
 
 
 # ---------------------------------------------------------------- the pipeline
@@ -150,6 +154,8 @@ def _build(job_id: str) -> None:
         update(job_id, status="done", progress="Ready", has_video=has_video,
                lyrics_source=lyr["source"], lyrics_language=lyr["language"],
                lyrics_lines=len(lyr["lines"]), timings=timings, duet=duet_info["duet"])
+        if meta.get("want_chorus"):
+            start_chorus(job_id)  # after "Ready", so you can already sing while it works
     except Exception as e:  # noqa: BLE001 - report every failure to the app
         traceback.print_exc()
         update(job_id, status="error", progress="Failed", error=str(e)[:2000], timings=timings)
@@ -286,3 +292,43 @@ def set_queue(items: list[dict]) -> list[dict]:
     with _lock:
         _queue_path().write_text(json.dumps(clean, ensure_ascii=False), encoding="utf-8")
     return clean
+
+
+# ---------------------------------------------------------------- chorus (lead / backing split)
+
+_chorus_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="chorus")
+
+
+def start_chorus(job_id: str) -> dict:
+    """Split vocals.wav into lead.wav (main singer) and backing.wav (chorus), in the background."""
+    from . import chorus
+    meta = load(job_id) or {}
+    if meta.get("chorus") == "ready" and (job_dir(job_id) / "backing.wav").exists():
+        return meta
+    meta = update(job_id, chorus="running", chorus_error=None,
+                  chorus_progress="Waiting" if _chorus_busy() else "Separating the chorus")
+
+    def work():
+        d = job_dir(job_id)
+        t = time.time()
+        try:
+            update(job_id, chorus_progress="Separating the chorus (first time: downloading the AI model)"
+                   if not any(chorus.MODELS_DIR.glob("*.ckpt")) else "Separating the chorus")
+            chorus.split(d / "vocals.wav", d)
+            shutil.rmtree(d / "cache", ignore_errors=True)  # guide / duet parts now come from lead.wav
+            update(job_id, chorus="ready", chorus_progress=None, chorus_seconds=round(time.time() - t, 1))
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            update(job_id, chorus="failed", chorus_progress=None, chorus_error=str(e)[:500])
+
+    _chorus_pending.add(job_id)
+    fut = _chorus_worker.submit(work)
+    fut.add_done_callback(lambda _f: _chorus_pending.discard(job_id))
+    return meta
+
+
+_chorus_pending: set[str] = set()
+
+
+def _chorus_busy() -> bool:
+    return bool(_chorus_pending)

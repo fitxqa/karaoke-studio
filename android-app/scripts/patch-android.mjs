@@ -54,6 +54,6 @@ cpSync(join(here, '..', 'resources', 'res'), res, { recursive: true });
 const gradlePath = join(app, 'build.gradle');
 let g = readFileSync(gradlePath, 'utf8');
 const code = process.env.VERSION_CODE || '1';
-g = g.replace(/versionCode \d+/, `versionCode ${code}`).replace(/versionName "[^"]*"/, `versionName "2.0.${code}"`);
+g = g.replace(/versionCode \d+/, `versionCode ${code}`).replace(/versionName "[^"]*"/, `versionName "2.1.${code}"`);
 writeFileSync(gradlePath, g);
 console.log('Android project patched');

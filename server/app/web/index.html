@@ -7,7 +7,7 @@
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎤</text></svg>">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Tamil:wght@500;700;800&family=Inter:wght@400;500;600;700;800&display=swap">
-<link rel="stylesheet" href="style.css?v=2.0.0">
+<link rel="stylesheet" href="style.css?v=2.1.0">
 </head>
 <body>
 <header class="topbar">
@@ -36,6 +36,7 @@
       <option value="fast" selected>Fast</option>
       <option value="best">Best quality (slower)</option>
     </select>
+    <label class="add-chorus" title="Also separate the main singer from the chorus, so the chorus can sing with you (a few minutes more)"><input type="checkbox" id="addChorus"> 👥 Keep chorus</label>
     <button id="btnAdd" class="primary">✨ Make karaoke</button>
     <label class="ghost file-btn">⬆ From file<input id="fileInput" type="file" accept=".mp3,.mp4,.m4a,.wav,.flac,.ogg,.mkv,.webm,.aac,.mov" hidden></label>
   </section>
@@ -54,7 +55,10 @@
     <div class="titles"><div id="pTitle" class="p-title"></div><div id="pArtist" class="p-artist"></div></div>
     <span id="pSource" class="chip" hidden></span>
     <div id="partSeg" class="seg part-seg" hidden title="Duet: choose the part you sing">
-      <button data-part="M">♂ I sing male</button><button data-part="F">♀ Female</button><button data-part="both">Both</button>
+      <button data-part="M">♂ I sing male</button><button data-part="F">♀ Female</button><button data-part="both">Solo · all lines</button>
+    </div>
+    <div id="soloSeg" class="seg part-seg" hidden title="Sing alone, or with the original singer softly">
+      <button data-solo="solo">🎤 Solo</button><button data-solo="with">Sing with singer</button>
     </div>
     <div id="modeSeg" class="seg" hidden>
       <button data-mode="native">தமிழ்</button><button data-mode="both">Both</button><button data-mode="roman">Tanglish</button>
@@ -104,11 +108,17 @@
       <button id="btnFwd5" class="icon-btn" title="Forward 5 s (→)">5⟳</button>
       <div class="group"><span>Key</span><button id="keyDown">−</button><b id="keyVal">0</b><button id="keyUp">+</button></div>
       <div class="group"><span>Lyrics timing</span><button id="offDown" title="Lyrics earlier">«</button><b id="offVal">+0.0s</b><button id="offUp" title="Lyrics later">»</button></div>
-      <button id="btnOpts" class="ghost opts-btn" title="Practice speed, guide vocals, duet partner, voice effect, TV mode">⚙ Options</button>
+      <button id="btnOpts" class="ghost opts-btn" title="Practice speed, guide vocals, duet partner, voice effect, TV mode">🎚 Voices &amp; options</button>
       <div class="spacer"></div>
       <button id="btnSing" class="primary sing">🎤 Sing &amp; record</button>
     </div>
     <div id="optsPanel" class="opts" hidden>
+      <div class="opt" id="optChorusBox"><b>👥 Chorus</b>
+        <div id="chorusNone"><button id="btnChorus" class="primary small">Separate chorus</button>
+          <small>Main singer off, chorus keeps singing behind you. Takes a few minutes.</small></div>
+        <div id="chorusBusy" hidden><span class="spinner sm"></span> <small id="chorusMsg">Separating the chorus…</small></div>
+        <div id="chorusReady" hidden><input id="optChorus" type="range" min="0" max="150" step="5" value="80"><small id="optChorusVal">80%</small></div>
+      </div>
       <label class="opt"><b>🎵 Practice speed</b>
         <select id="optSpeed"><option value="1">100% (normal)</option><option value="0.9">90%</option><option value="0.8">80%</option><option value="0.7">70%</option><option value="0.6">60%</option><option value="0.5">50%</option></select>
         <small>Slower, same pitch</small></label>
@@ -296,7 +306,7 @@
 
 <div id="toast" class="toast" hidden></div>
 
-<script src="config.js?v=2.0.0"></script>
-<script src="app.js?v=2.0.0" type="module"></script>
+<script src="config.js?v=2.1.0"></script>
+<script src="app.js?v=2.1.0" type="module"></script>
 </body>
 </html>

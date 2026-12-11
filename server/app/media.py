@@ -153,13 +153,18 @@ EFFECTS = {
 
 def mix_recording(music: Path, voice: Path, out: Path, *, song_start: float, semitones: float,
                   latency_ms: float, voice_gain: float = 1.6, music_gain: float = 0.8,
-                  effect: str = "studio", partner: Path | None = None, partner_gain: float = 0.9) -> None:
+                  effect: str = "studio", partner: Path | None = None, partner_gain: float = 0.9,
+                  extras: list[tuple[Path, float]] | None = None) -> None:
     """Mix the user's voice over the (key-shifted) karaoke track -> MP3.
 
     voice sample 0 was captured while the song was at `song_start` seconds; the mic chain
     lags by `latency_ms`, so the matching music starts at song_start - latency.
-    partner: the duet partner's vocal track (same timeline as the music), mixed in under the voice.
+    extras: other tracks on the music's timeline, mixed in under the voice with their gain
+    (the duet partner, the chorus). partner/partner_gain is the older way to pass one.
     """
+    extras = list(extras or [])
+    if partner is not None:
+        extras.append((partner, partner_gain))
     music_start = max(0.0, song_start - latency_ms / 1000.0)
     ratio = 2 ** (semitones / 12.0)
     pitch_f = ""
@@ -168,10 +173,14 @@ def mix_recording(music: Path, voice: Path, out: Path, *, song_start: float, sem
         pitch_f = f"asetrate={44100 * ratio:.3f},aresample=44100,{_atempo(1 / ratio)},"
     fx = EFFECTS.get(effect, EFFECTS["studio"])
     inputs = ["-ss", f"{music_start:.3f}", "-i", str(music), "-i", str(voice)]
-    if partner is not None:
-        inputs += ["-ss", f"{music_start:.3f}", "-i", str(partner)]
-        flt = (f"[0:a]aresample=44100,volume={music_gain}[m0];[2:a]aresample=44100,volume={partner_gain}[p];"
-               f"[m0][p]amix=inputs=2:duration=first:normalize=0,{pitch_f}anull[m];")
+    if extras:
+        flt = f"[0:a]aresample=44100,volume={music_gain}[m0];"
+        tags = "[m0]"
+        for i, (path, gain) in enumerate(extras):
+            inputs += ["-ss", f"{music_start:.3f}", "-i", str(path)]
+            flt += f"[{i + 2}:a]aresample=44100,volume={gain:.3f}[x{i}];"
+            tags += f"[x{i}]"
+        flt += f"{tags}amix=inputs={len(extras) + 1}:duration=first:normalize=0,{pitch_f}anull[m];"
     else:
         flt = f"[0:a]aresample=44100,{pitch_f}volume={music_gain}[m];"
     flt += (f"[1:a]aresample=44100,highpass=f=80,acompressor=threshold=0.1:ratio=3,"
@@ -179,6 +188,18 @@ def mix_recording(music: Path, voice: Path, out: Path, *, song_start: float, sem
             f"[m][v]amix=inputs=2:duration=shortest:normalize=0,alimiter=limit=0.95[out]")
     run([config.FFMPEG, "-y", *inputs, "-filter_complex", flt, "-map", "[out]",
          "-c:a", "libmp3lame", "-q:a", "2", str(out)])
+
+
+def mix_layers(music: Path, layers: list[tuple[Path, float]], out: Path) -> None:
+    """The karaoke track with other vocal layers (duet partner, chorus) mixed in -> WAV."""
+    cmd = [config.FFMPEG, "-y", "-i", str(music)]
+    flt, tags = "", "[0:a]"
+    for i, (path, gain) in enumerate(layers):
+        cmd += ["-i", str(path)]
+        flt += f"[{i + 1}:a]volume={gain:.3f}[l{i}];"
+        tags += f"[l{i}]"
+    flt += f"{tags}amix=inputs={len(layers) + 1}:duration=first:normalize=0,alimiter=limit=0.95[a]"
+    run([*cmd, "-filter_complex", flt, "-map", "[a]", str(out)])
 
 
 def _atempo(f: float) -> str:

@@ -130,7 +130,7 @@ def _render(job_dir: Path, rid: str, lyr: dict, title: str, singer: str | None, 
     try:
         if rid.startswith(KARAOKE_ID):  # whole song: karaoke music (+ the duet partner's voice)
             mixed = rec_dir / f"{rid}.wav"
-            audio = mixed if rid != KARAOKE_ID and mixed.exists() else job_dir / "no_vocals.wav"
+            audio = mixed if mixed.exists() else job_dir / "no_vocals.wav"  # + partner / chorus
             seg_start = 0.0
         else:
             info = json.loads((rec_dir / f"{rid}.json").read_text())

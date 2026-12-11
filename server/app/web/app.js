@@ -1,7 +1,7 @@
 import { Engine } from './engine.js?v=2.0.0';
 import { PitchTrack, SingSession, grade, pitchDiff } from './pitch.js?v=2.0.0';
 
-const APP_VERSION = '2.0.1';
+const APP_VERSION = '2.1.0';
 const KS = window.KS || { isApp: false, U: (p) => p, plugins: {} };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -88,7 +88,8 @@ function renderLibrary() {
   $('empty').hidden = shown.length > 0;
   $('grid').innerHTML = shown.map((s) => {
     const ready = s.status === 'done', failed = s.status === 'error';
-    const sub = [s.artist, s.duet ? '👫 Duet' : '', LABEL[s.lyrics_source]].filter(Boolean).join(' · ');
+    const ch = s.chorus === 'ready' ? '👥 Chorus' : s.chorus === 'running' ? '👥 Chorus…' : '';
+    const sub = [s.artist, s.duet ? '👫 Duet' : '', ch, LABEL[s.lyrics_source]].filter(Boolean).join(' · ');
     const best = s.best_score != null ? `<div class="s best">🏆 ${Math.round(s.best_score)}${s.best_singer ? ' · ' + esc(s.best_singer) : ''}</div>` : '';
     const thumb = s.status === 'queued' || s.status === 'downloading' ? '' : `style="background-image:url('${KS.U(`/songs/${s.id}/files/thumb.jpg`)}')"`;
     return `<div class="card ${ready ? 'ready' : ''}" data-id="${s.id}">
@@ -217,7 +218,7 @@ $('btnAdd').onclick = async () => {
   if (!url) return $('url').focus();
   $('btnAdd').disabled = true;
   try {
-    await api('/songs', json('POST', { url, language: $('lang').value, quality: $('quality').value }));
+    await api('/songs', json('POST', { url, language: $('lang').value, quality: $('quality').value, chorus: $('addChorus').checked }));
     $('url').value = '';
     toast('Added — making the karaoke now. This takes a few minutes.');
     refreshLibrary();
@@ -232,6 +233,7 @@ $('fileInput').onchange = () => {
   fd.append('file', file);
   fd.append('language', $('lang').value);
   fd.append('quality', $('quality').value);
+  fd.append('chorus', $('addChorus').checked ? 'true' : 'false');
   const xhr = new XMLHttpRequest();
   xhr.open('POST', '/songs/upload');
   xhr.upload.onprogress = (e) => e.lengthComputable && toast(`Uploading… ${Math.round((e.loaded * 100) / e.total)}%`, 60000);
@@ -280,15 +282,19 @@ async function openSong(id) {
   const key = store.get('key.' + id, 0);
   $('optSpeed').value = '1';
   updateKeyOffset(key);
-  const [lyr, pitch, du] = await Promise.all([
+  const [lyr, pitch, du, cho] = await Promise.all([
     api(`/songs/${id}/lyrics`).catch(() => ({ lines: [] })),
     api(`/songs/${id}/pitch`).catch(() => null),
     api(`/songs/${id}/duet`).catch(() => ({ duet: false, solo: 'M', segments: [] })),
+    api(`/songs/${id}/chorus`).catch(() => ({ available: false, state: 'none' })),
   ]);
   duetInfo = du || { duet: false, solo: 'M', segments: [] };
   myPart = duetInfo.duet ? store.get('part.' + id, 'M') : 'both';
   engine.want.partner = partnerFor(myPart);
+  chorusInfo = cho || { available: false, state: 'none' };
+  engine.want.chorus = chorusInfo.state === 'ready' ? chorusVol() : 0;
   updatePartUI();
+  updateChorusUI();
   setLyrics(lyr);
   ref = pitch ? new PitchTrack(pitch.hop, pitch.midi) : new PitchTrack();
   $('pitch').hidden = ref.midi.length === 0;
@@ -310,6 +316,7 @@ async function openSong(id) {
 
 function closeSong() {
   hideNextUp();
+  clearTimeout(chorusPoll);
   if (fixOpen) closeFix(); else flushFix();
   if (session) { session.cancel(); session = null; }
   engine.stop();
@@ -419,6 +426,9 @@ function singerAt(t) {
 }
 function updatePartUI() {
   $('partSeg').hidden = !duetInfo.duet;
+  $('soloSeg').hidden = duetInfo.duet;
+  const withSinger = +$('optGuide').value > 0;
+  document.querySelectorAll('#soloSeg button').forEach((b) => b.classList.toggle('on', (b.dataset.solo === 'with') === withSinger));
   document.querySelectorAll('#partSeg button').forEach((b) => b.classList.toggle('on', b.dataset.part === myPart));
   $('optPartnerBox').hidden = !(duetInfo.duet && myPart !== 'both');
   lyricsModeKey = '';
@@ -461,9 +471,22 @@ $('optGuide').oninput = () => {
   $('optGuideVal').textContent = guideLabel(v);
   if (engine.ctx) engine.gains.guide.gain.setTargetAtTime(v / 100, engine.ctx.currentTime, 0.05);
 };
+// One-singer songs: Solo (singer removed) or Sing with singer (original voice softly)
+document.querySelectorAll('#soloSeg button').forEach((b) => {
+  b.onclick = () => {
+    if (!song || session || busy) return;
+    const want = b.dataset.solo === 'with' ? Math.max(+$('optGuide').value, 35) : 0;
+    if (want === +$('optGuide').value) return;
+    $('optGuide').value = want;
+    $('optGuideVal').textContent = guideLabel(want);
+    $('optGuide').onchange();
+    toast(want ? 'The singer sings softly with you.' : 'Solo — the singer is removed.', 2500);
+  };
+});
 $('optGuide').onchange = async () => {
   const v = +$('optGuide').value;
   store.set('guide', v);
+  updatePartUI();
   busy = true;
   try { await engine.setGuideVolume(v / 100); } catch (e) { toast(e.message); }
   busy = false;
@@ -480,6 +503,68 @@ $('optPartner').oninput = () => {
 };
 $('optEffect').value = store.get('effect', 'studio');
 $('optEffect').onchange = () => store.set('effect', $('optEffect').value);
+
+// Chorus: the main singer is removed but the backing singers keep singing
+let chorusInfo = { available: false, state: 'none' };
+let chorusPoll = null;
+function chorusVol() { return store.get('chorusVol', 80) / 100; }
+$('optChorus').value = Math.round(chorusVol() * 100);
+$('optChorusVal').textContent = `${$('optChorus').value}%`;
+function updateChorusUI() {
+  const st = chorusInfo.state;
+  $('chorusNone').hidden = st === 'running' || st === 'ready';
+  $('chorusBusy').hidden = st !== 'running';
+  $('chorusReady').hidden = st !== 'ready';
+  $('btnChorus').disabled = !chorusInfo.available;
+  $('btnChorus').textContent = st === 'failed' ? 'Try again' : 'Separate chorus';
+  $('btnChorus').nextElementSibling.textContent = !chorusInfo.available
+    ? 'Needs the latest Karaoke Studio setup on the PC.'
+    : st === 'failed' ? `Last try failed: ${chorusInfo.error || 'unknown error'}`
+    : 'Main singer off, chorus keeps singing behind you. Takes a few minutes.';
+  $('chorusMsg').textContent = `${chorusInfo.progress || 'Separating the chorus'}… you can keep singing meanwhile.`;
+  clearTimeout(chorusPoll);
+  if (st === 'running' && song) chorusPoll = setTimeout(checkChorus, 4000);
+}
+async function checkChorus() {
+  if (!song) return;
+  const id = song.id;
+  const before = chorusInfo.state;
+  try { chorusInfo = await api(`/songs/${id}/chorus`); } catch { /* try again later */ }
+  if (!song || song.id !== id) return;
+  if (before === 'running' && chorusInfo.state === 'ready') {
+    toast('👥 Chorus ready — the main singer is off and the chorus sings with you.', 5000);
+    engine.want.chorus = chorusVol();
+    busy = true;
+    try { await engine.chorusSplit(); } catch (e) { toast(e.message); }
+    busy = false;
+    updatePlayButton();
+  } else if (before === 'running' && chorusInfo.state === 'failed') {
+    toast('Chorus separation failed: ' + (chorusInfo.error || ''), 6000);
+  }
+  updateChorusUI();
+}
+$('btnChorus').onclick = async () => {
+  if (!song) return;
+  try {
+    chorusInfo = await api(`/songs/${song.id}/chorus`, { method: 'POST' });
+    toast('Separating the chorus — a few minutes. The first time also downloads the AI model.', 5000);
+  } catch (e) { toast(e.message, 5000); }
+  updateChorusUI();
+};
+$('optChorus').oninput = () => {
+  const v = +$('optChorus').value;
+  $('optChorusVal').textContent = v ? `${v}%` : 'Off';
+  store.set('chorusVol', v);
+  if (engine.ctx && engine.tracks.chorus) engine.gains.chorus.gain.setTargetAtTime(v / 100, engine.ctx.currentTime, 0.05);
+};
+$('optChorus').onchange = async () => {
+  busy = true;
+  try { await engine.setChorusVolume(+$('optChorus').value / 100); } catch (e) { toast(e.message); }
+  busy = false;
+  updatePlayButton();
+};
+$('addChorus').checked = store.get('addChorus', false);
+$('addChorus').onchange = () => store.set('addChorus', $('addChorus').checked);
 
 // TV mode: video + big lyrics, controls appear when you move the mouse / tap
 let tvTimer = null;
@@ -555,7 +640,7 @@ function renderLyrics(t) {
       if (duetInfo.duet) {
         const who = lineSinger(line);
         sing = `sing-${who}`;
-        const mine = myPart !== 'both' && (who === myPart || who === 'B');
+        const mine = myPart === 'both' || who === myPart || who === 'B';
         const name = who === 'M' ? 'MALE' : who === 'F' ? 'FEMALE' : 'BOTH';
         if (cur) tag = `<div><span class="tag ${who} ${mine ? 'you' : ''}">${mine ? 'YOU · ' : ''}${name}</span></div>`;
       }
@@ -754,6 +839,7 @@ $('resSave').onclick = async () => {
   fd.append('semitones', take.key);
   fd.append('latency_ms', 0); // already corrected in the browser
   fd.append('effect', $('optEffect').value);
+  if (chorusInfo.state === 'ready') fd.append('chorus_gain', engine.want.chorus);
   if (duetInfo.duet && myPart !== 'both') { fd.append('part', myPart); fd.append('partner_gain', (+$('optPartner').value) / 100); }
   const name = $('resName').value.trim();
   if (name) { fd.append('singer', name); if (!party.on) store.set('singer', name); }
@@ -1266,7 +1352,8 @@ $('vidMake').onclick = async () => {
   $('vidErr').hidden = true;
   try {
     await api(`/songs/${vid.songId}/recordings/${vid.recId}/video`,
-      json('POST', { singer, roman: $('vidRoman').checked, offset: store.get('off.' + vid.songId, 0) }));
+      json('POST', { singer, roman: $('vidRoman').checked, offset: store.get('off.' + vid.songId, 0),
+        chorus_gain: chorusInfo.state === 'ready' ? engine.want.chorus : 0 }));
     $('vidBar').style.width = '0%';
     $('vidPct').textContent = 'Making your video… 0%';
     vidShow('vidProgress');

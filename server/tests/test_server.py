@@ -276,3 +276,52 @@ def test_import_old_songs(tmp_path, monkeypatch):
     assert (JOBS_DIR / "oldsong1234" / "meta.json").exists()
     assert (old / "meta.json").exists()          # original kept
     assert migrate.import_old_songs() == 0       # not copied twice
+
+
+def test_chorus_split_audio_recording_and_video(tmp_path, monkeypatch):
+    import time as _time
+
+    from fastapi.testclient import TestClient
+
+    from app import chorus
+    from app.main import app
+
+    def fake_split(vocals, out_dir):
+        _tone(out_dir / "lead.wav", 220, 10)
+        _tone(out_dir / "backing.wav", 550, 10)
+        return out_dir / "lead.wav", out_dir / "backing.wav"
+
+    monkeypatch.setattr(chorus, "split", fake_split)
+    monkeypatch.setattr(chorus, "available", lambda: True)
+    c = TestClient(app)
+    h = {"X-API-Key": "secret"}
+    sid = c.post("/songs", json={"url": "https://youtu.be/c", "chorus": True}, headers=h).json()["id"]
+    assert jobs.load(sid)["want_chorus"] is True
+    d = jobs.job_dir(sid)
+    _tone(d / "no_vocals.wav", 330, 10)
+    _tone(d / "vocals.wav", 220, 10)
+    jobs.update(sid, status="done", duration=10)
+    assert c.get(f"/songs/{sid}/chorus", headers=h).json()["state"] == "none"
+    assert c.get(f"/songs/{sid}/audio/chorus.m4a", headers=h).status_code == 404
+    assert c.post(f"/songs/{sid}/chorus", headers=h).status_code == 200
+    for _ in range(50):
+        if c.get(f"/songs/{sid}/chorus", headers=h).json()["state"] == "ready":
+            break
+        _time.sleep(0.1)
+    assert c.get(f"/songs/{sid}/chorus", headers=h).json()["state"] == "ready"
+    assert c.get(f"/songs/{sid}/audio/chorus.m4a?key=2", headers=h).status_code == 200
+    assert c.get(f"/songs/{sid}/audio/vocals.m4a", headers=h).status_code == 200
+    assert any(p.name.startswith("lead_") for p in (d / "cache").iterdir())  # guide = main singer only
+    _tone(tmp_path / "v.wav", 440, 3, sr=16000, stereo=False)
+    with open(tmp_path / "v.wav", "rb") as f:
+        r = c.post(f"/songs/{sid}/recordings", headers=h, data={"song_start": "1", "chorus_gain": "0.8"},
+                   files={"voice": ("v.wav", f, "audio/wav")})
+    assert r.status_code == 200, r.text
+    assert (d / "recordings" / r.json()["file"]).stat().st_size > 1000
+    # karaoke video audio = music + chorus
+    from app import share_video
+    monkeypatch.setattr(share_video, "start", lambda *a, **k: {"state": "started"})
+    assert c.post(f"/songs/{sid}/recordings/karaoke/video", headers=h, json={"chorus_gain": 0.8}).status_code == 200
+    assert (d / "recordings" / "karaoke.wav").exists()
+    c.post(f"/songs/{sid}/recordings/karaoke/video", headers=h, json={"chorus_gain": 0})
+    assert not (d / "recordings" / "karaoke.wav").exists()

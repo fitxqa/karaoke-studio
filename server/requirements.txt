@@ -11,3 +11,4 @@ librosa>=0.10
 soundfile>=0.12
 numpy
 indic_transliteration>=2.3
+audio-separator[cpu]>=0.40  # chorus / main singer split (MelBand Roformer karaoke)

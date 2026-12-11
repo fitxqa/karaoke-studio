@@ -35,7 +35,7 @@ async def lifespan(_app):
     yield
 
 
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.1.0"
 app = FastAPI(title="Karaoke Studio", version=APP_VERSION, lifespan=lifespan)
 
 
@@ -95,6 +95,7 @@ class NewSong(BaseModel):
     url: str
     language: str = "auto"  # auto / ta / en / ml / hi ...
     quality: str = "fast"  # fast / best (cleaner vocal removal, slower)
+    chorus: bool = False  # also split the main singer from the chorus (slower)
 
 
 class LyricsText(BaseModel):
@@ -116,6 +117,7 @@ class EditedLyrics(BaseModel):
 
 class VideoRequest(BaseModel):
     part: str | None = None  # karaoke video for a duet part: M or F = the part YOU sing
+    chorus_gain: float = 0.0  # keep the chorus singing in the karaoke video (0 = off)
     singer: str | None = None
     roman: bool = True
     offset: float = 0.0  # the player's "Lyrics timing" value for this song
@@ -173,7 +175,8 @@ def add_song(body: NewSong):
     url = body.url.strip()
     if not url.startswith(("http://", "https://")):
         raise HTTPException(400, "Paste a full YouTube link (https://...)")
-    meta = jobs.create(source_url=url, language=body.language, quality=body.quality)
+    meta = jobs.create(source_url=url, language=body.language, quality=body.quality,
+                       chorus=body.chorus)
     jobs.submit(meta["id"])
     return meta
 
@@ -181,12 +184,13 @@ def add_song(body: NewSong):
 @app.post("/songs/upload", dependencies=[Depends(auth)])
 def upload_song(file: UploadFile = File(...), language: str = Form("auto"),
                 title: str | None = Form(None), artist: str | None = Form(None),
-                quality: str = Form("fast")):
+                quality: str = Form("fast"), chorus: bool = Form(False)):
     ext = Path(file.filename or "").suffix.lower()
     if ext not in ALLOWED_UPLOADS:
         raise HTTPException(400, f"Unsupported file type {ext}")
     name = Path(file.filename).stem
-    meta = jobs.create(upload_name=name, language=language, title=title or name, artist=artist, quality=quality)
+    meta = jobs.create(upload_name=name, language=language, title=title or name, artist=artist, quality=quality,
+                       chorus=chorus)
     d = jobs.job_dir(meta["id"])
     with open(d / f"source{ext}", "wb") as out:
         shutil.copyfileobj(file.file, out)
@@ -242,11 +246,23 @@ def _part_wav(job_id: str, keep: str) -> Path:
     """Vocal track with only one singer (M or F) left in, following the current lyrics/corrections."""
     d = jobs.job_dir(job_id)
     segs = duet.effective_segments(jobs.duet_info(job_id), _lyrics_of(job_id))
-    out = d / "cache" / f"part_{keep}_{duet.segments_hash(segs)}.wav"
+    src = _lead_wav(d)
+    out = d / "cache" / f"part_{keep}_{src.stem}_{duet.segments_hash(segs)}.wav"
     out.parent.mkdir(exist_ok=True)
     lock = _audio_locks.setdefault(str(out), threading.Lock())
     with lock:
-        return duet.render_part(d / "vocals.wav", segs, keep, out)
+        return duet.render_part(src, segs, keep, out)
+
+
+def _lead_wav(d: Path) -> Path:
+    """The main singer: lead.wav once the chorus is split off, otherwise all vocals."""
+    lead = d / "lead.wav"
+    return lead if lead.exists() and (d / "backing.wav").exists() else d / "vocals.wav"
+
+
+def _chorus_wav(d: Path) -> Path | None:
+    p = d / "backing.wav"
+    return p if p.exists() and (d / "lead.wav").exists() else None
 
 
 _audio_locks: dict[str, threading.Lock] = {}
@@ -254,10 +270,10 @@ _audio_locks: dict[str, threading.Lock] = {}
 
 @app.get("/songs/{job_id}/audio/{kind}.m4a", dependencies=[Depends(auth)])
 def get_audio(job_id: str, kind: str, key: int = 0, speed: float = 1.0):
-    """music (no vocals), vocals (the singer), male / female (one duet singer only);
-    moved to another key and/or slowed down for practice (pitch kept)."""
+    """music (no vocals), vocals (the main singer), chorus (backing singers, once split),
+    male / female (one duet singer only); moved to another key and/or slowed down (pitch kept)."""
     _job(job_id)
-    if kind not in ("music", "vocals", "male", "female") or not -12 <= key <= 12:
+    if kind not in ("music", "vocals", "male", "female", "chorus") or not -12 <= key <= 12:
         raise HTTPException(404, "No such audio")
     speed = round(max(0.5, min(1.25, speed)) * 20) / 20  # 5 % steps
     d = jobs.job_dir(job_id)
@@ -266,8 +282,16 @@ def get_audio(job_id: str, kind: str, key: int = 0, speed: float = 1.0):
     if kind in ("male", "female"):
         src = _part_wav(job_id, "M" if kind == "male" else "F")
         tag = f"{kind}_{src.stem.split('_')[-1]}"
+    elif kind == "chorus":
+        src = _chorus_wav(d)
+        if src is None:
+            raise HTTPException(404, "The chorus is not separated for this song yet")
+        tag = kind
+    elif kind == "vocals":
+        src = _lead_wav(d)
+        tag = "vocals" if src.name == "vocals.wav" else "lead"
     else:
-        src = d / ("no_vocals.wav" if kind == "music" else "vocals.wav")
+        src = d / "no_vocals.wav"
         tag = kind
     out = d / "cache" / f"{tag}_k{key:+d}_s{int(speed * 100)}.m4a"
     out.parent.mkdir(exist_ok=True)
@@ -287,6 +311,31 @@ def get_duet(job_id: str):
     if not (jobs.job_dir(job_id) / "pitch.json").exists():
         return {"duet": False, "solo": "M", "segments": []}
     return jobs.duet_info(job_id)
+
+
+@app.get("/songs/{job_id}/chorus", dependencies=[Depends(auth)])
+def chorus_status(job_id: str):
+    """{"available": can this PC split choruses, "state": none|running|ready|failed, ...}"""
+    from . import chorus
+    meta = _job(job_id)
+    d = jobs.job_dir(job_id)
+    state = meta.get("chorus") or "none"
+    if state == "ready" and _chorus_wav(d) is None:
+        state = "none"
+    return {"available": chorus.available(), "state": state,
+            "progress": meta.get("chorus_progress"), "error": meta.get("chorus_error")}
+
+
+@app.post("/songs/{job_id}/chorus", dependencies=[Depends(auth)])
+def chorus_start(job_id: str):
+    from . import chorus
+    meta = _job(job_id)
+    if meta.get("status") != "done":
+        raise HTTPException(409, "Wait until the karaoke is ready")
+    if not chorus.available():
+        raise HTTPException(501, "Chorus separation is not installed. Install the latest Karaoke Studio setup.")
+    jobs.start_chorus(job_id)
+    return chorus_status(job_id)
 
 
 class QueueBody(BaseModel):
@@ -381,7 +430,7 @@ def add_recording(job_id: str, voice: UploadFile = File(...), song_start: float 
                   semitones: float = Form(0.0), latency_ms: float = Form(150.0),
                   score: float | None = Form(None), effect: str = Form("studio"),
                   part: str | None = Form(None), partner_gain: float = Form(0.9),
-                  singer: str | None = Form(None)):
+                  singer: str | None = Form(None), chorus_gain: float = Form(0.0)):
     """Upload the singer's voice (WAV); returns an MP3 mixed with the karaoke track."""
     _job(job_id)
     d = jobs.job_dir(job_id)
@@ -399,13 +448,19 @@ def add_recording(job_id: str, voice: UploadFile = File(...), song_start: float 
         partner = None
         if part in ("M", "F") and (d / "pitch.json").exists():
             partner = _part_wav(job_id, "F" if part == "M" else "M")  # the other singer keeps singing
+        extras = []
+        if partner is not None:
+            extras.append((partner, max(0.0, min(1.5, partner_gain))))
+        ch = _chorus_wav(d)
+        if ch is not None and chorus_gain > 0:
+            extras.append((ch, max(0.0, min(1.5, chorus_gain))))  # the chorus sings behind you
         media.mix_recording(music, voice_path, mp3, song_start=song_start,
                             semitones=max(-12.0, min(12.0, semitones)), latency_ms=latency_ms,
-                            effect=effect, partner=partner, partner_gain=max(0.0, min(1.5, partner_gain)))
+                            effect=effect, extras=extras)
     except RuntimeError as e:
         raise HTTPException(500, f"Mixing failed: {e}") from e
     info = {"id": rid, "song_start": song_start, "semitones": semitones, "score": score,
-            "latency_ms": latency_ms, "effect": effect, "part": part,
+            "latency_ms": latency_ms, "effect": effect, "part": part, "chorus_gain": chorus_gain,
             "singer": (singer or "").strip()[:40] or None,
             "created": time.time(), "file": mp3.name}
     (rec_dir / f"{rid}.json").write_text(json.dumps(info))
@@ -464,15 +519,23 @@ def make_video(job_id: str, rid: str, body: VideoRequest):
     p = jobs.job_dir(job_id) / "lyrics.json"
     lyr = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {"lines": []}
     singer = (body.singer or "").strip()[:60] or None
-    if rid.startswith(share_video.KARAOKE_ID) and rid != share_video.KARAOKE_ID:
-        you = rid.split("-")[1] if "-" in rid else ""
-        if you not in ("M", "F"):
-            raise HTTPException(404)
+    if rid.startswith(share_video.KARAOKE_ID):
         d = jobs.job_dir(job_id)
-        partner = _part_wav(job_id, "F" if you == "M" else "M")
-        media.run([config.FFMPEG, "-y", "-i", str(d / "no_vocals.wav"), "-i", str(partner), "-filter_complex",
-                   "[0:a][1:a]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]", "-map", "[a]",
-                   str(d / "recordings" / f"{rid}.wav")])
+        layers: list[tuple[Path, float]] = []
+        if rid != share_video.KARAOKE_ID:
+            you = rid.split("-")[1] if "-" in rid else ""
+            if you not in ("M", "F"):
+                raise HTTPException(404)
+            layers.append((_part_wav(job_id, "F" if you == "M" else "M"), 1.0))
+        ch = _chorus_wav(d)
+        if ch is not None and body.chorus_gain > 0:
+            layers.append((ch, max(0.0, min(1.5, body.chorus_gain))))
+        mixed = d / "recordings" / f"{rid}.wav"
+        mixed.parent.mkdir(exist_ok=True)
+        if layers:
+            media.mix_layers(d / "no_vocals.wav", layers, mixed)
+        else:
+            mixed.unlink(missing_ok=True)  # plain karaoke track
     return share_video.start(jobs.job_dir(job_id), rid, lyr, title=meta.get("title") or "Karaoke",
                              singer=singer, roman=body.roman, offset=max(-30.0, min(30.0, body.offset)))
 
