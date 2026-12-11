@@ -313,7 +313,7 @@ def start_chorus(job_id: str) -> dict:
         t = time.time()
         try:
             update(job_id, chorus_progress="Separating the chorus (first time: downloading the AI model)"
-                   if not any(chorus.MODELS_DIR.glob("*.ckpt")) else "Separating the chorus")
+                   if not any(chorus.MODELS_DIR.glob(chorus.MODEL)) else "Separating the chorus")
             chorus.split(d / "vocals.wav", d)
             shutil.rmtree(d / "cache", ignore_errors=True)  # guide / duet parts now come from lead.wav
             update(job_id, chorus="ready", chorus_progress=None, chorus_seconds=round(time.time() - t, 1))
